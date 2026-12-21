@@ -24,8 +24,22 @@ ask_secret() {
 echo "== 1/5 환경변수 =="
 ask_secret TOSS_CLIENT_ID "토스 client_id"
 ask_secret TOSS_CLIENT_SECRET "토스 client_secret"
-for v in NEXT_PUBLIC_SUPABASE_URL SUPABASE_SERVICE_ROLE_KEY; do
-  has "$v" || ask_secret "$v" "$v (Vercel 환경변수와 같은 값)"
+has NEXT_PUBLIC_SUPABASE_URL || ask_secret NEXT_PUBLIC_SUPABASE_URL "Supabase 주소 (https://xxxx.supabase.co)"
+# 서비스 키는 eyJ… (legacy service_role) 또는 sb_secret_… 로 시작한다. 변수 이름을 잘못 붙여 넣은 경우를 걸러낸다.
+if has SUPABASE_SERVICE_ROLE_KEY; then
+  cur="$(grep -E '^SUPABASE_SERVICE_ROLE_KEY=' "$ENV_FILE" | tail -1 | cut -d= -f2-)"
+  if [[ ! "$cur" =~ ^(eyJ|sb_secret_) || ${#cur} -lt 40 ]]; then
+    echo "✗ SUPABASE_SERVICE_ROLE_KEY 값이 키 모양이 아닙니다. 다시 입력합니다."
+    sed -i.bak '/^SUPABASE_SERVICE_ROLE_KEY=/d' "$ENV_FILE" && rm -f "$ENV_FILE.bak"
+  fi
+fi
+while ! has SUPABASE_SERVICE_ROLE_KEY; do
+  read -r -s -p "Supabase 서비스 키 (eyJ… 또는 sb_secret_…, Vercel 환경변수 SUPABASE_SERVICE_ROLE_KEY 값): " value; echo
+  if [[ "$value" =~ ^(eyJ|sb_secret_) && ${#value} -ge 40 ]]; then
+    printf 'SUPABASE_SERVICE_ROLE_KEY=%s\n' "$value" >> "$ENV_FILE"; echo "✓ SUPABASE_SERVICE_ROLE_KEY 저장"
+  else
+    echo "✗ 키 모양이 아닙니다 (변수 이름이 아니라 값을 붙여 넣으세요). 다시 입력하세요."
+  fi
 done
 if ! has MCP_USER_ID && ! has TOSS_SYNC_USER_ID; then
   ask_secret MCP_USER_ID "MCP_USER_ID (Vercel 환경변수와 같은 값)"
@@ -39,7 +53,10 @@ IP="$(curl -s --max-time 5 https://api.ipify.org || true)"
 echo "이 Mac 의 공인 IP: ${IP:-확인 못 함}"
 until node scripts/toss-sync.mjs --check; do
   echo
-  echo "토스증권 PC(WTS) → 설정 → Open API → 허용 IP 관리에 ${IP:-위 IP} 를 등록한 뒤 Enter (그만두려면 Ctrl+C)"
+  echo "위 ✗ 오류를 확인하세요."
+  echo "- 허용 IP 문제면: 토스증권 PC(WTS) → 설정 → Open API → 허용 IP 관리에 ${IP:-위 IP} 를 등록"
+  echo "- Supabase 문제면: .env 의 SUPABASE_SERVICE_ROLE_KEY 줄을 지우고 이 스크립트를 다시 실행"
+  echo "고친 뒤 Enter (그만두려면 Ctrl+C)"
   read -r
 done
 

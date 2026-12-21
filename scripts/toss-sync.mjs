@@ -126,8 +126,11 @@ async function check() {
   const ctx = buildContext()
   const accounts = await ctx.client.get('/api/v1/accounts')
   log(`토큰 발급 정상, 계좌 ${Array.isArray(accounts) ? accounts.length : '?'}개: ${JSON.stringify(accounts)}`)
-  const { error } = await ctx.supabase.from('toss_snapshots').select('kind').limit(1)
-  log(error ? `✗ Supabase 테이블 확인 실패: ${error.message} (scripts/supabase-toss-sync.sql 을 먼저 실행)` : 'Supabase 테이블 정상')
+  const { error } = await ctx.supabase.from('toss_sync_runs').select('id').limit(1)
+  if (error) {
+    throw new Error(`Supabase 확인 실패: ${error.message} — SUPABASE_SERVICE_ROLE_KEY 값(Vercel 환경변수와 같은 값)과 테이블(scripts/supabase-toss-sync.sql)을 확인하세요`)
+  }
+  log('Supabase 쓰기 키·테이블 정상')
 }
 
 async function once(tiers) {
