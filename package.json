@@ -19,7 +19,12 @@
     "sync:stocks-master": "node server/scripts/syncStocksMasterDart.mjs",
     "generate:pwa-icons": "node scripts/generate-pwa-icons.mjs",
     "refresh:stock-market": "node server/scripts/refreshStockMarket.mjs",
-    "refresh:stock-market:remote": "node server/scripts/refreshStockMarketRemote.mjs"
+    "refresh:stock-market:remote": "node server/scripts/refreshStockMarketRemote.mjs",
+    "toss:check": "node scripts/toss-sync.mjs --check",
+    "toss:sync": "node scripts/toss-sync.mjs --all",
+    "toss:loop": "node scripts/toss-sync.mjs --loop",
+    "toss:install": "bash scripts/toss-sync-install.sh",
+    "toss:setup": "bash scripts/toss-setup.sh"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.95.2",

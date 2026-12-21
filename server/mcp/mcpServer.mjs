@@ -17,6 +17,7 @@ import { getRuleBacktest } from './ruleBacktest.mjs'
 import { getDisclosures, getDisclosureDocument } from './dartDisclosures.mjs'
 import { getUsMacro, getKrMacro } from './macroData.mjs'
 import { getProgramTrade, getForeignBrokerFlow } from './intradayFlow.mjs'
+import { getTossAccount, getTossOrders, getTossStock, getTossMarket, getTossRanking, getTossSectors, getTossSyncStatus, getTossReconcile } from './tossData.mjs'
 
 const READ_ONLY = {
   readOnlyHint: true,
@@ -351,6 +352,56 @@ export function createSignal15McpServer(userId) {
         stop_loss_pct: z.number().positive().max(99).optional().describe('종가 손절 % (기본 15)'),
         include: z.enum(['passed', 'all']).optional().describe('passed(기본, 선정 기준 통과 종목만) · all(전 종목)'),
       }), getRuleBacktest],
+  ]) {
+    server.registerTool(name, { title, description, inputSchema: schema, annotations: READ_ONLY }, async (input) => {
+      try { return jsonResult(await handler(input)) } catch (e) { return errorResult(e) }
+    })
+  }
+
+  // 토스증권 — 허용 IP Mac 이 동기화해 Supabase 에 쌓은 값만 읽는다 (조회 전용, 주문 도구 없음)
+  const TOSS_NOTE = '토스 Open API 는 허용 IP 에서만 열려 Mac 동기화 값을 읽습니다. 모든 값에 fetchedAt·ageMinutes 가 붙으니 실시간으로 단정하지 말고, 오래됐으면(stale) get_toss_sync_status 로 동기화 상태를 확인하세요.'
+  const tossSymbol = z.string().regex(/^[0-9A-Za-z.-]{1,12}$/).describe('국내 6자리 코드(005930) 또는 미국 티커(AAPL)')
+  const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+  for (const [name, title, description, schema, handler] of [
+    ['get_toss_account', '토스 실계좌', `토스증권 실계좌의 계좌 목록, 보유 주식(수량·평단·현재가·평가·손익·당일손익, 원화/달러 합계), 매수가능금액(KRW·USD), 수수료, 보유 종목별 판매가능수량, 대기 주문, 조건주문(OPEN·CLOSED)을 반환합니다. Signal15 기록(get_portfolio)이 아니라 증권사 원장 기준입니다. ${TOSS_NOTE}`,
+      z.object({}), () => getTossAccount(userId)],
+    ['get_toss_orders', '토스 주문·체결 내역', `토스증권 주문 내역을 최신순으로 반환합니다. status: open(대기)·closed(종료)·filled(체결 수량 있음)·all. 체결 수량·평균 체결가·수수료·세금·체결 시각이 들어 있어 매매일지 작성·실현손익 확인에 쓰세요. 동기화는 최근 7일을 계속 갱신하고, 더 과거는 --backfill-days 로 채운 만큼만 있습니다. ${TOSS_NOTE}`,
+      z.object({
+        status: z.enum(['open', 'closed', 'filled', 'all']).optional().describe('기본 all'),
+        code: tossSymbol.optional(),
+        from: ymd.optional().describe('주문일 시작 YYYY-MM-DD (KST)'),
+        to: ymd.optional().describe('주문일 끝 YYYY-MM-DD (KST)'),
+        limit: z.number().int().min(1).max(300).optional().describe('기본 50'),
+      }), (input) => getTossOrders(userId, input)],
+    ['get_toss_stock', '토스 종목 데이터', `보유·관심종목 한 종목의 토스 데이터를 모아 반환합니다: 현재가, 호가·최근 체결(보유 종목만), 상하한가, 종목 정보, 매수 유의사항, 일봉(수정주가), 그리고 국내 종목 수급 — 투자자별 매매, 프로그램매매, 공매도, 신용(융자·대주 잔고), 대차. sections 로 필요한 것만 고르면 응답이 짧아집니다. 공매도·신용·대차는 KIS 도구에 없는 데이터입니다. ${TOSS_NOTE}`,
+      z.object({
+        code: tossSymbol,
+        sections: z.array(z.enum(['price', 'orderbook', 'trades', 'price_limits', 'info', 'warnings', 'candles', 'investor_trading', 'program_trades', 'short_selling', 'credit_trades', 'securities_lending'])).optional().describe('기본 전부'),
+        rows: z.number().int().min(1).max(100).optional().describe('시계열 최근 몇 개 (기본 20)'),
+      }), (input) => getTossStock(userId, input)],
+    ['get_toss_market', '토스 시장 지표', `원/달러 환율(1분 갱신 기준환율), 코스피·코스닥 등 지수 시세, 한국·미국 장 운영 시간(전·당·익 영업일), 코스피·코스닥 투자자별 거래대금(개인·외국인·기관 세부 7개), 투자자별 순매수 상위 종목을 반환합니다. ${TOSS_NOTE}`,
+      z.object({
+        index_interval: z.enum(['1d', '1w', '1mo']).optional().describe('지수 투자자별 거래대금 주기 (기본 1d)'),
+        rows: z.number().int().min(1).max(100).optional().describe('시계열·랭킹 최근 몇 개 (기본 10)'),
+      }), (input) => getTossMarket(userId, input)],
+    ['get_toss_ranking', '토스 랭킹', `종목 랭킹 또는 섹터 랭킹을 반환합니다. scope=stock: type MARKET_TRADING_AMOUNT·MARKET_TRADING_VOLUME·TOP_GAINERS·TOP_LOSERS·TOSS_SECURITIES_TRADING_AMOUNT(토스 고객 거래대금), duration realtime·1d·1w. scope=sector: type TOP_GAINERS·MARKET_TRADING_AMOUNT, duration 1d·1w·1mo. 동기화하는 조합만 있고, 없으면 available 목록을 돌려줍니다. 돈이 어느 종목·섹터로 몰리는지 볼 때 쓰세요. ${TOSS_NOTE}`,
+      z.object({
+        scope: z.enum(['stock', 'sector']).optional().describe('기본 stock'),
+        type: z.string().describe('랭킹 종류 (설명 참고)'),
+        country: z.enum(['KR', 'US']).optional().describe('기본 KR'),
+        duration: z.string().describe('기간 (설명 참고)'),
+        limit: z.number().int().min(1).max(100).optional().describe('기본 30'),
+      }), (input) => getTossRanking(userId, input)],
+    ['get_toss_sectors', '토스 섹터', `sector_id 없이 부르면 섹터 목록(대·중·소분류)을, sector_id 를 주면 그 대분류 섹터의 기간별 수익률(1d~1y), 시총순 구성 종목, 관련 ETF 를 반환합니다. ${TOSS_NOTE}`,
+      z.object({
+        sector_id: z.string().optional(),
+        country: z.enum(['KR', 'US']).optional().describe('기본 KR'),
+        stocks_limit: z.number().int().min(1).max(100).optional().describe('구성종목·ETF 최대 개수 (기본 30)'),
+      }), (input) => getTossSectors(userId, input)],
+    ['get_toss_reconcile', '토스 ↔ Signal15 대사', '토스 실계좌 보유(수량·평단)와 Signal15 보유 기록을 종목별로 비교하고, 토스 체결 중 Signal15 매매 기록(pro_trades)에 없는 건을 찾습니다. 매매일지를 업데이트하기 전에 빠진 거래가 있는지 볼 때 쓰세요. since(YYYY-MM-DD, 기본 30일 전) 이후 체결만 봅니다.',
+      z.object({ since: ymd.optional() }), (input) => getTossReconcile(userId, input)],
+    ['get_toss_sync_status', '토스 동기화 상태', 'Mac 토스 동기화의 tier 별(account·market·flow·ranking·daily) 마지막 실행·성공 시각, 최근 오류, 공인 IP 와 IP 변경 여부를 반환합니다. 토스 값이 오래됐거나(stale) 비어 있을 때 먼저 확인하세요.',
+      z.object({}), () => getTossSyncStatus(userId)],
   ]) {
     server.registerTool(name, { title, description, inputSchema: schema, annotations: READ_ONLY }, async (input) => {
       try { return jsonResult(await handler(input)) } catch (e) { return errorResult(e) }

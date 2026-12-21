@@ -9,6 +9,10 @@ Claude가 Supabase의 포트폴리오 데이터를 직접 읽을 수 있는 읽�
 - 시세 기준: 현재가는 KRX+NXT 통합(`UN`)이라 NXT 프리마켓 08:00~08:50·애프터마켓 15:30~20:00 체결가도 잡힌다. `get_quote` 는 `market: "krx" | "nxt"` 로 기준을 바꿀 수 있고, `get_snapshots` 는 KRX 정규장 종가 기준으로 고정된다 (아래 [시세 기준 이중 트랙](#시세-기준-이중-트랙) 참고)
 - 구현: [api/mcp.mjs](api/mcp.mjs) 인증·트랜스포트, [server/mcp/mcpServer.mjs](server/mcp/mcpServer.mjs) 도구 정의, [server/mcp/portfolioData.mjs](server/mcp/portfolioData.mjs) 포트폴리오 집계, [server/mcp/quoteData.mjs](server/mcp/quoteData.mjs) 시세·관심종목
 
+### 토스증권 실계좌·수급 (get_toss_*)
+
+토스 Open API 는 허용 IP 에서만 열려서, 허용 IP Mac 이 `scripts/toss-sync.mjs --loop` 로 Supabase 에 동기화하고 MCP 는 그 값을 읽는다. 조회 전용이며 주문 도구는 없다. 설치·운영은 [docs/toss-sync.md](docs/toss-sync.md).
+
 ### 필요한 Vercel 환경변수
 
 | 이름 | 설명 |
