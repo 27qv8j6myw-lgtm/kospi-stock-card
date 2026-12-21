@@ -195,6 +195,8 @@ async function loop() {
   for (const r of data ?? []) {
     if (!lastRun.has(r.tier)) lastRun.set(r.tier, new Date(r.finished_at).getTime())
   }
+  // 백필이 남아 있으면 account 를 바로 돌린다
+  if (needBackfill) lastRun.delete('account')
   log(`루프 시작 — 마지막 실행: ${JSON.stringify(Object.fromEntries([...lastRun].map(([k, v]) => [k, new Date(v).toISOString()])))}`)
 
   let backoffUntil = 0
