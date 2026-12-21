@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { TossClient, rateGroupFor, pickList, isKrSymbol } from './tossClient.mjs'
-import { runTier, tierIntervals, orderRow } from './tossSync.mjs'
+import { runTier, tierIntervals, orderRow, orderWindows } from './tossSync.mjs'
 
 /** 최소 Supabase 스텁: from().select().eq().in().like().limit() / upsert / insert */
 function fakeSupabase(seed = {}) {
@@ -230,5 +230,24 @@ describe('orderRow', () => {
   it('status 가 객체여도 문자열로 꺼낸다', () => {
     const r = orderRow('u', 1, { orderId: 'x', status: { code: 'FILLED' }, side: 'sell' }, 't')
     expect(r).toMatchObject({ status: 'FILLED', side: 'SELL', account_seq: '1' })
+  })
+})
+
+describe('orderWindows', () => {
+  it('365일을 30일 이하 창으로 빈틈없이 나눈다 (최신 창부터)', () => {
+    const now = new Date('2026-12-21T14:00:00+09:00')
+    const w = orderWindows(now, 365)
+    expect(w[0]).toEqual(['2026-11-22', '2026-12-21'])
+    expect(w.length).toBe(13)
+    for (let i = 0; i < w.length; i += 1) {
+      const [from, to] = w[i]
+      const span = (new Date(to) - new Date(from)) / 86400_000 + 1
+      expect(span).toBeLessThanOrEqual(30)
+      if (i > 0) expect((new Date(w[i - 1][0]) - new Date(to)) / 86400_000).toBe(1)
+    }
+    expect(w.at(-1)[0]).toBe('2025-12-21')
+  })
+  it('7일은 창 하나', () => {
+    expect(orderWindows(new Date('2026-12-21T14:00:00+09:00'), 7)).toEqual([['2026-12-14', '2026-12-21']])
   })
 })

@@ -23,7 +23,7 @@ vi.mock('../lib/supabaseService.mjs', () => ({
   }),
 }))
 
-const { getTossReconcile, getTossStock, getTossAccount, getTossSyncStatus, ageMinutes } = await import('./tossData.mjs')
+const { getTossReconcile, getTossStock, getTossAccount, getTossSyncStatus, ageMinutes, maskAccounts } = await import('./tossData.mjs')
 
 const userId = 'u1'
 const recent = new Date(Date.now() - 2 * 60_000).toISOString()
@@ -97,5 +97,12 @@ describe('getTossAccount / getTossSyncStatus', () => {
   it('ageMinutes', () => {
     expect(ageMinutes(null)).toBeNull()
     expect(ageMinutes(new Date(Date.now() - 5 * 60_000).toISOString())).toBe(5)
+  })
+})
+
+describe('maskAccounts', () => {
+  it('계좌번호는 끝 4자리만 남긴다', () => {
+    const r = maskAccounts({ data: [{ accountNo: '12345678901', accountSeq: 1 }] })
+    expect(r.data[0]).toEqual({ accountNo: '****8901', accountSeq: 1 })
   })
 })

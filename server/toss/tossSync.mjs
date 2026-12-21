@@ -53,6 +53,28 @@ export function kstDateKey(d) {
   return new Date(d.getTime() + 9 * 3600_000).toISOString().slice(0, 10)
 }
 
+/** 토스 주문 목록 1회 조회의 최대 기간(일) */
+export const ORDER_WINDOW_DAYS = 30
+
+/**
+ * 오늘(KST)까지 days 일을 30일 이하 창 [from, to] 로 나눈다 (최신 창부터).
+ * @param {Date} now
+ * @param {number} days
+ * @returns {[string, string][]}
+ */
+export function orderWindows(now, days) {
+  const out = []
+  const dayMs = 86400_000
+  let end = now.getTime()
+  const start = now.getTime() - Math.max(1, days) * dayMs
+  while (end > start) {
+    const from = Math.max(start, end - (ORDER_WINDOW_DAYS - 1) * dayMs)
+    out.push([kstDateKey(new Date(from)), kstDateKey(new Date(end))])
+    end = from - dayMs
+  }
+  return out
+}
+
 /**
  * @typedef {{
  *   client: import('./tossClient.mjs').TossClient,
@@ -240,14 +262,16 @@ async function syncAccount(run) {
       await upsertOrders(run.ctx, orders.filter((o) => o?.orderId).map((o) => orderRow(userId, seq, o, fetchedAt)))
     }
 
+    // 토스는 from 부터 최대 30일만 돌려주므로 30일 창으로 나눠 받는다
     const days = run.ctx.closedOrderDays ?? 7
-    const from = kstDateKey(new Date(now.getTime() - days * 86400_000))
-    const closed = await run.step(`orders_closed:${seq}`, () =>
-      client.getAllPages('/api/v1/orders', { status: 'CLOSED', from, limit: 100 }, {
-        accountSeq: seq, listKey: 'orders', maxPages: days > 30 ? 100 : 10,
-      }))
-    if (closed !== undefined) {
-      await upsertOrders(run.ctx, closed.filter((o) => o?.orderId).map((o) => orderRow(userId, seq, o, fetchedAt)))
+    for (const [from, to] of orderWindows(now, days)) {
+      const closed = await run.step(`orders_closed:${seq}:${from}`, () =>
+        client.getAllPages('/api/v1/orders', { status: 'CLOSED', from, to, limit: 100 }, {
+          accountSeq: seq, listKey: 'orders', maxPages: 20,
+        }))
+      if (closed !== undefined && closed.length) {
+        await upsertOrders(run.ctx, closed.filter((o) => o?.orderId).map((o) => orderRow(userId, seq, o, fetchedAt)))
+      }
     }
 
     for (const status of ['OPEN', 'CLOSED']) {

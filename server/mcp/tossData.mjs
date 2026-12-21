@@ -83,6 +83,15 @@ function firstArray(v) {
   return []
 }
 
+/** 계좌번호는 끝 4자리만 남긴다 (대화에 그대로 나가지 않도록) */
+export function maskAccounts(v) {
+  if (!v || !Array.isArray(v.data)) return v
+  return {
+    ...v,
+    data: v.data.map((a) => ({ ...a, ...(a?.accountNo ? { accountNo: `****${String(a.accountNo).slice(-4)}` } : {}) })),
+  }
+}
+
 /** @param {string} userId */
 export async function getTossAccount(userId) {
   const [accounts, holdings, bp, commissions, sellable, openOrders, cond] = await Promise.all([
@@ -110,7 +119,7 @@ export async function getTossAccount(userId) {
   return {
     synced: true,
     source: '토스증권 Open API (Mac 동기화 → Supabase)',
-    accounts: withAge(accounts[0]),
+    accounts: maskAccounts(withAge(accounts[0])),
     holdings: bySeq(holdings),
     buyingPower: bySeq(bp),
     commissions: bySeq(commissions),

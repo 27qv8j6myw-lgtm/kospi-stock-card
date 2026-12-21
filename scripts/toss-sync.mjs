@@ -141,12 +141,49 @@ async function once(tiers) {
   for (const tier of tiers) {
     const r = await runAndReport(ctx, tier, ip)
     if (r.fatal) { failed = true; break }
+    if (tier === 'account' && ctx.closedOrderDays >= 365) {
+      await fs.writeFile(BACKFILL_MARKER, new Date().toISOString()).catch(() => {})
+    }
   }
   process.exitCode = failed ? 1 : 0
 }
 
+const BACKFILL_MARKER = path.join(DATA_DIR, 'toss-backfill-365.done')
+
+/** 코드·.env 가 바뀌면 프로세스를 끝내 launchd(KeepAlive)가 새 코드로 다시 띄우게 한다 */
+const WATCHED = [
+  path.join(ROOT, 'scripts', 'toss-sync.mjs'),
+  path.join(ROOT, 'server', 'toss', 'tossClient.mjs'),
+  path.join(ROOT, 'server', 'toss', 'tossSync.mjs'),
+  path.join(ROOT, '.env'),
+]
+async function watchedStamp() {
+  const parts = []
+  for (const f of WATCHED) {
+    try {
+      parts.push(String((await fs.stat(f)).mtimeMs))
+    } catch {
+      parts.push('-')
+    }
+  }
+  return parts.join('|')
+}
+
 async function loop() {
   const ctx = buildContext()
+  const startStamp = await watchedStamp()
+  // 체결 내역 1년치를 아직 못 채웠으면 첫 account 실행에서 채운다
+  let needBackfill = true
+  try {
+    await fs.access(BACKFILL_MARKER)
+    needBackfill = false
+  } catch {
+    // 없음
+  }
+  if (needBackfill) {
+    ctx.closedOrderDays = 365
+    log('체결 내역 1년치 백필 예정 (첫 account 실행)')
+  }
   /** @type {Map<string, number>} */
   const lastRun = new Map()
   const { data } = await ctx.supabase
@@ -176,14 +213,18 @@ async function loop() {
         for (const tier of due) {
           const r = await runAndReport(ctx, tier, ip)
           lastRun.set(tier, Date.now())
+          if (tier === 'account' && needBackfill && !r.fatal) {
+            needBackfill = false
+            await fs.writeFile(BACKFILL_MARKER, new Date().toISOString()).catch(() => {})
+          }
           if (r.fatal) {
             // IP·인증 문제면 10분 쉬었다 다시 시도
             backoffUntil = Date.now() + 10 * 60_000
             break
           }
         }
-        // 이번 실행 뒤 처음 돌 때만 백필, 이후엔 최근 7일
-        ctx.closedOrderDays = 7
+        // 백필이 끝났으면 이후엔 최근 7일만
+        if (!needBackfill) ctx.closedOrderDays = 7
         if (due.includes('daily')) {
           // 실행 기록은 30일만 보관
           const cutoff = new Date(Date.now() - 30 * 86400_000).toISOString()
@@ -193,6 +234,10 @@ async function loop() {
       }
     }
     await new Promise((r) => setTimeout(r, 30_000))
+    if ((await watchedStamp()) !== startStamp) {
+      log('코드 또는 .env 가 바뀌어 다시 시작합니다 (launchd 가 새로 띄움)')
+      process.exit(0)
+    }
   }
 }
 
