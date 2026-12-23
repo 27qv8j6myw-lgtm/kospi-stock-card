@@ -104,7 +104,31 @@ function buildContext() {
     log,
     indicatorSymbols: indicatorSymbols.length ? indicatorSymbols : undefined,
     closedOrderDays: Number.isFinite(backfill) && backfill > 0 ? Math.min(backfill, 3650) : 7,
+    // 토스 체결 → Signal15 매매일지 자동 기록 (끄려면 .env 에 TOSS_AUTO_RECORD=0)
+    autoRecord: (process.env.TOSS_AUTO_RECORD || '1').trim() !== '0',
+    recordGroupId: (process.env.TOSS_SIGNAL15_GROUP_ID || '').trim() || undefined,
   }
+}
+
+const RECORD_BLOCKED_FILE = path.join(DATA_DIR, 'toss-record-blocked.txt')
+
+/** 자동 기록이 막힌 체결이 새로 생겼을 때만 알린다 (5분마다 같은 알림이 뜨지 않게) */
+async function notifyRecordBlocked(record) {
+  const blocked = record?.blocked ?? []
+  const stamp = blocked.map((b) => b.orderId).sort().join(',')
+  let prev = ''
+  try {
+    prev = (await fs.readFile(RECORD_BLOCKED_FILE, 'utf8')).trim()
+  } catch {
+    // 처음
+  }
+  if (stamp === prev) return
+  await fs.mkdir(DATA_DIR, { recursive: true })
+  await fs.writeFile(RECORD_BLOCKED_FILE, stamp)
+  if (!blocked.length) return
+  const first = blocked[0]
+  const more = blocked.length > 1 ? ` 외 ${blocked.length - 1}건` : ''
+  notify('Signal15 자동 기록 멈춤', `${first.name ?? first.code} 매도 ${first.quantity}주가 Signal15 보유(${first.signal15Quantity}주)보다 많아요${more}. 앱에서 보유를 맞춰 주세요.`)
 }
 
 /** @param {any} ctx @param {string} tier @param {string | null} ip */
@@ -115,6 +139,12 @@ async function runAndReport(ctx, tier, ip) {
   log(`  ${tier} — 호출 ${r.calls} · 저장 ${r.saved} · ${status}`)
   if (r.fatal && /허용 IP|ip-not-allowed|access_denied/.test(r.fatal)) {
     notify('Signal15 토스 동기화', `허용 IP 문제로 멈췄어요 (현재 IP ${ip ?? '확인 못 함'})`)
+  }
+  if (r.record) {
+    if (r.record.applied || r.record.linked) {
+      log(`  Signal15 자동 기록 — 새로 ${r.record.applied}건 · 수기 기록 연결 ${r.record.linked}건`)
+    }
+    await notifyRecordBlocked(r.record).catch((e) => log(`  ✗ 알림 상태 저장 실패: ${e?.message ?? e}`))
   }
   return r
 }

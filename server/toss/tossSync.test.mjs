@@ -3,11 +3,21 @@ import { TossClient, rateGroupFor, pickList, isKrSymbol } from './tossClient.mjs
 import { runTier, tierIntervals, orderRow, orderWindows } from './tossSync.mjs'
 
 /** 최소 Supabase 스텁: from().select().eq().in().like().limit() / upsert / insert */
-function fakeSupabase(seed = {}) {
-  const tables = { pro_holdings: [], pro_watchlist: [], toss_snapshots: [], toss_orders: [], toss_sync_runs: [], ...seed }
+function fakeSupabase(seed = {}, rpcResult = { applied: 0, linked: 0, realizedProfit: 0, trades: [], blocked: [] }) {
+  const tables = {
+    pro_holdings: [], pro_watchlist: [], toss_snapshots: [], toss_orders: [], toss_sync_runs: [],
+    pro_groups: [{ id: 'g-main', user_id: 'u1', name: '메인계좌', sort_order: 0 }],
+    ...seed,
+  }
   const pk = { toss_snapshots: ['user_id', 'kind', 'key'], toss_orders: ['user_id', 'order_id'] }
+  const rpcCalls = []
   return {
     tables,
+    rpcCalls,
+    rpc(fn, args) {
+      rpcCalls.push({ fn, args })
+      return Promise.resolve({ data: rpcResult, error: null })
+    },
     from(name) {
       const rows = () => (tables[name] ??= [])
       const filters = []
@@ -176,8 +186,46 @@ describe('runTier', () => {
     expect(supabase.tables.toss_orders).toHaveLength(1)
     expect(supabase.tables.toss_orders[0]).toMatchObject({ order_id: 'o1', side: 'BUY', filled_quantity: 3 })
     expect(supabase.tables.toss_sync_runs[0]).toMatchObject({ tier: 'account', ok: true, public_ip: '1.2.3.4' })
+    // 체결 저장 뒤 Signal15 자동 기록을 메인계좌로 부른다
+    expect(supabase.rpcCalls).toHaveLength(1)
+    expect(supabase.rpcCalls[0]).toMatchObject({ fn: 'toss_apply_fills_to_signal15', args: { p_user: userId, p_group: 'g-main' } })
     // 주문 생성·정정·취소 경로는 절대 부르지 않는다
     expect(calls.every((c) => c.method === 'GET' || c.path === '/oauth2/token')).toBe(true)
+  })
+
+  it('자동 기록 결과를 돌려주고, 보유보다 많은 매도는 오류로 남긴다', async () => {
+    const rec = {
+      applied: 1, linked: 0, realizedProfit: 0,
+      trades: [{ code: '005930', name: '삼성전자', side: 'buy', quantity: 3, price: 100000, realizedProfit: null }],
+      blocked: [{ orderId: 'x', code: '000660', name: 'SK하이닉스', quantity: 2, signal15Quantity: 0 }],
+    }
+    const supabase = fakeSupabase({}, rec)
+    const client = new TossClient({ clientId: 'id', clientSecret: 'sec', sleepImpl: noSleep, fetchImpl: fakeToss(handlers) })
+    const r = await runTier({ client, supabase, userId }, 'account')
+    expect(r.record).toEqual(rec)
+    expect(r.ok).toBe(false)
+    expect(r.errors.find((e) => e.code === 'signal15-blocked')?.message).toMatch(/SK하이닉스 매도 2주/)
+    expect(supabase.tables.toss_snapshots.some((x) => x.kind === 'signal15_record')).toBe(true)
+  })
+
+  it('autoRecord=false 면 기록하지 않고, 그룹을 못 정하면 오류만 남긴다', async () => {
+    const off = fakeSupabase()
+    const client = new TossClient({ clientId: 'id', clientSecret: 'sec', sleepImpl: noSleep, fetchImpl: fakeToss(handlers) })
+    const r1 = await runTier({ client, supabase: off, userId, autoRecord: false }, 'account')
+    expect(off.rpcCalls).toHaveLength(0)
+    expect(r1.ok).toBe(true)
+
+    const ambiguous = fakeSupabase({ pro_groups: [
+      { id: 'a', user_id: userId, name: '계좌A', sort_order: 0 },
+      { id: 'b', user_id: userId, name: '계좌B', sort_order: 1 },
+    ] })
+    const r2 = await runTier({ client, supabase: ambiguous, userId }, 'account')
+    expect(ambiguous.rpcCalls).toHaveLength(0)
+    expect(r2.errors.find((e) => e.step === 'signal15_record')?.message).toMatch(/TOSS_SIGNAL15_GROUP_ID/)
+
+    const pinned = fakeSupabase({ pro_groups: [] })
+    await runTier({ client, supabase: pinned, userId, recordGroupId: 'g-env' }, 'account')
+    expect(pinned.rpcCalls[0].args.p_group).toBe('g-env')
   })
 
   it('market tier 는 Signal15·토스 보유 종목 시세를 저장한다', async () => {

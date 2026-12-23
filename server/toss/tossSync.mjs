@@ -8,6 +8,7 @@
  * - toss_snapshots : (user_id, kind, key) 마다 최신 응답 1건 — 계좌·시세·수급·랭킹·섹터
  * - toss_orders    : 주문 1건당 1행 — 체결 내역 누적 (매매일지 대사용)
  * - toss_sync_runs : 실행 기록 — 성공 여부, 호출 수, 오류, 공인 IP
+ * - pro_trades·pro_holdings : account tier 끝에 새 국내 체결을 Signal15 매매일지에 자동 기록
  *
  * tier
  * - account : 계좌 목록·보유·매수가능금액·수수료·판매가능수량·주문(대기/최근 체결)·조건주문
@@ -84,6 +85,8 @@ export function orderWindows(now, days) {
  *   log?: (msg: string) => void,
  *   indicatorSymbols?: string[],
  *   closedOrderDays?: number,
+ *   autoRecord?: boolean,
+ *   recordGroupId?: string,
  * }} SyncContext
  */
 
@@ -97,6 +100,8 @@ class SyncRun {
     /** @type {{ step: string, message: string, code?: string }[]} */
     this.errors = []
     this.steps = 0
+    /** @type {any} account tier 의 Signal15 자동 기록 결과 */
+    this.record = null
   }
 
   /**
@@ -220,6 +225,45 @@ async function upsertOrders(ctx, rows) {
   }
 }
 
+/**
+ * 자동 기록할 Signal15 그룹: TOSS_SIGNAL15_GROUP_ID → 이름이 '메인계좌' → 그룹이 하나뿐이면 그것.
+ * @param {SyncContext} ctx
+ */
+async function resolveRecordGroup(ctx) {
+  if (ctx.recordGroupId) return ctx.recordGroupId
+  const { data, error } = await ctx.supabase
+    .from('pro_groups')
+    .select('id, name')
+    .eq('user_id', ctx.userId)
+    .order('sort_order', { ascending: true })
+  if (error) throw new Error(`pro_groups 조회 실패: ${error.message}`)
+  const groups = data ?? []
+  const main = groups.find((g) => g.name === '메인계좌') ?? (groups.length === 1 ? groups[0] : null)
+  if (!main) throw new Error('자동 기록할 Signal15 그룹을 정할 수 없습니다 — .env 에 TOSS_SIGNAL15_GROUP_ID 를 넣어 주세요')
+  return main.id
+}
+
+/**
+ * 새 토스 체결(국내)을 Signal15 매매일지·보유·실현손익에 반영한다.
+ * 실제 처리는 DB 함수 toss_apply_fills_to_signal15 (scripts/supabase-toss-auto-record.sql) 한 번 = 한 트랜잭션.
+ * 이미 기록된 주문(toss_order_id)은 건너뛰고, 앱에서 손으로 넣은 같은 거래는 주문번호만 연결한다.
+ * @param {SyncContext} ctx
+ * @returns {Promise<null | { applied: number, linked: number, realizedProfit: number, trades: any[], blocked: any[] }>}
+ */
+export async function recordFillsToSignal15(ctx) {
+  if (ctx.autoRecord === false) return null
+  const groupId = await resolveRecordGroup(ctx)
+  const now = ctx.now?.() ?? new Date()
+  const since = new Date(now.getTime() - 14 * 86400_000).toISOString()
+  const { data, error } = await ctx.supabase.rpc('toss_apply_fills_to_signal15', {
+    p_user: ctx.userId,
+    p_group: groupId,
+    p_since: since,
+  })
+  if (error) throw new Error(`Signal15 자동 기록 실패: ${error.message}`)
+  return data ?? null
+}
+
 /** @param {SyncRun} run */
 async function syncAccount(run) {
   const { client, userId } = run.ctx
@@ -280,6 +324,25 @@ async function syncAccount(run) {
           accountSeq: seq, listKey: 'conditionalOrders', maxPages: 5,
         }))
       if (cond !== undefined) run.put('conditional_orders', `${seq}:${status}`, cond)
+    }
+  }
+
+  // 방금 저장한 체결을 Signal15 매매일지에 자동 기록
+  const rec = await run.step('signal15_record', () => recordFillsToSignal15(run.ctx))
+  if (rec) {
+    run.record = rec
+    run.put('signal15_record', 'last', { ...rec, at: now.toISOString() })
+    for (const t of rec.trades ?? []) {
+      const pnl = t.realizedProfit == null ? '' : ` · 실현 ${Math.round(Number(t.realizedProfit)).toLocaleString('ko-KR')}원`
+      run.ctx.log?.(`  ✓ Signal15 기록: ${t.name ?? t.code} ${t.side === 'buy' ? '매수' : '매도'} ${t.quantity}주 @${Number(t.price).toLocaleString('ko-KR')}${pnl}`)
+    }
+    if (rec.blocked?.length) {
+      const list = rec.blocked.map((b) => `${b.name ?? b.code} 매도 ${b.quantity}주(Signal15 보유 ${b.signal15Quantity}주)`).join(', ')
+      run.errors.push({
+        step: 'signal15_record',
+        code: 'signal15-blocked',
+        message: `Signal15 보유보다 많은 매도라 기록하지 않았습니다: ${list}. 앱에서 보유를 맞추면 다음 동기화 때 이어서 기록합니다.`,
+      })
     }
   }
 }
@@ -469,7 +532,7 @@ export async function runTier(ctx, tier, meta = {}) {
   }
   const { error } = await ctx.supabase.from('toss_sync_runs').insert(row)
   if (error) ctx.log?.(`  ✗ toss_sync_runs 기록 실패: ${error.message}`)
-  return { ...row, fatal: fatalMsg }
+  return { ...row, fatal: fatalMsg, record: run.record }
 }
 
 /**
