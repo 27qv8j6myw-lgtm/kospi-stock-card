@@ -338,6 +338,17 @@ export async function getTossSyncStatus(userId) {
   }
 }
 
+/**
+ * 타임스탬프를 KST 날짜(YYYY-MM-DD)로. DB 는 UTC(+00:00)로 돌려주므로 앞 10자를 자르면
+ * KST 00:00~09:00 체결(NXT 프리마켓)이 하루 전 날짜가 된다.
+ * @param {unknown} ts
+ */
+export function kstDate(ts) {
+  const t = Date.parse(String(ts ?? ''))
+  if (!Number.isFinite(t)) return String(ts ?? '').slice(0, 10)
+  return new Date(t + 9 * 3600_000).toISOString().slice(0, 10)
+}
+
 /** @param {any} v */
 const num = (v) => (v == null || v === '' ? null : Number(v))
 
@@ -410,8 +421,11 @@ export async function getTossReconcile(userId, opts = {}) {
     used: false,
   }))
   const missing = []
+  let nonKrFillsSkipped = 0
   for (const o of tossOrders.data ?? []) {
-    const date = String(o.filled_at ?? o.ordered_at ?? '').slice(0, 10)
+    // Signal15 매매 기록은 국내 6자리 종목코드만 받으므로 해외 체결은 누락으로 세지 않는다
+    if (!/^[0-9A-Z]{6}$/.test(symbolOf(o.symbol))) { nonKrFillsSkipped += 1; continue }
+    const date = kstDate(o.filled_at ?? o.ordered_at)
     const key = `${symbolOf(o.symbol)}|${String(o.side ?? '').toUpperCase()}|${date}`
     const qty = num(o.filled_quantity) ?? 0
     const hit = pool.find((p) => !p.used && p.key === key && Math.abs(p.qty - qty) < 1e-6)
@@ -428,6 +442,7 @@ export async function getTossReconcile(userId, opts = {}) {
     holdingsMismatch: holdings.filter((h) => !h.match).length,
     holdings,
     fillsMissingInSignal15: missing,
-    note: '토스 체결 날짜는 filledAt(KST) 기준입니다. 분할 체결을 Signal15 에 한 줄로 적었으면 수량이 달라 누락으로 보일 수 있습니다. 시간외 종가 주문은 토스 API 에 없어 대사에서 빠집니다.',
+    nonKrFillsSkipped,
+    note: '토스 체결 날짜는 filledAt(KST) 기준입니다. 해외 체결은 Signal15 매매 기록 대상이 아니라 nonKrFillsSkipped 로만 셉니다. 분할 체결을 Signal15 에 한 줄로 적었으면 수량이 달라 누락으로 보일 수 있습니다. 시간외 종가 주문은 토스 API 에 없어 대사에서 빠집니다.',
   }
 }

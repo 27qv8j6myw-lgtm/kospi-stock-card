@@ -23,7 +23,7 @@ vi.mock('../lib/supabaseService.mjs', () => ({
   }),
 }))
 
-const { getTossReconcile, getTossStock, getTossAccount, getTossSyncStatus, ageMinutes, maskAccounts } = await import('./tossData.mjs')
+const { getTossReconcile, getTossStock, getTossAccount, getTossSyncStatus, ageMinutes, maskAccounts, kstDate } = await import('./tossData.mjs')
 
 const userId = 'u1'
 const recent = new Date(Date.now() - 2 * 60_000).toISOString()
@@ -49,9 +49,15 @@ beforeEach(() => {
     ],
     toss_orders: [
       { user_id: userId, order_id: 'a', symbol: '005930', side: 'BUY', status: 'FILLED', ordered_at: '2026-12-18T09:00:00+09:00', filled_at: '2026-12-18T09:00:01+09:00', filled_quantity: 4, average_filled_price: 100000 },
+      // NXT 프리마켓 체결: DB 가 UTC 로 돌려줘도 KST 날짜(12-18)로 맞춰야 한다
+      { user_id: userId, order_id: 'c', symbol: '005930', side: 'BUY', status: 'FILLED', ordered_at: '2026-12-17T23:29:00+00:00', filled_at: '2026-12-17T23:30:00+00:00', filled_quantity: 2, average_filled_price: 100000 },
+      { user_id: userId, order_id: 'us', symbol: 'AAPL', side: 'BUY', status: 'FILLED', ordered_at: '2026-12-18T23:00:00+09:00', filled_at: '2026-12-18T23:00:01+09:00', filled_quantity: 0.5, average_filled_price: 270 },
       { user_id: userId, order_id: 'b', symbol: '000660', side: 'BUY', status: 'FILLED', ordered_at: '2026-12-19T09:00:00+09:00', filled_at: '2026-12-19T09:00:01+09:00', filled_quantity: 1, average_filled_price: 500000 },
     ],
-    pro_trades: [{ user_id: userId, code: '005930', side: 'buy', quantity: 4, price: 100000, traded_at: '2026-12-18' }],
+    pro_trades: [
+      { user_id: userId, code: '005930', side: 'buy', quantity: 4, price: 100000, traded_at: '2026-12-18' },
+      { user_id: userId, code: '005930', side: 'buy', quantity: 2, price: 100000, traded_at: '2026-12-18' },
+    ],
     toss_sync_runs: [
       { user_id: userId, tier: 'account', ok: true, calls: 5, saved: 9, errors: [], public_ip: '1.1.1.1', started_at: recent, finished_at: recent },
     ],
@@ -67,6 +73,15 @@ describe('getTossReconcile', () => {
     expect(hy).toMatchObject({ tossQty: 2, signal15Qty: 1, qtyDiff: 1, match: false })
     expect(r.holdingsMismatch).toBe(1)
     expect(r.fillsMissingInSignal15.map((m) => m.orderId)).toEqual(['b'])
+    expect(r.nonKrFillsSkipped).toBe(1)
+  })
+})
+
+describe('kstDate', () => {
+  it('UTC 타임스탬프를 KST 날짜로 바꾼다', () => {
+    expect(kstDate('2026-12-17T23:30:00+00:00')).toBe('2026-12-18')
+    expect(kstDate('2026-12-18T06:00:00+00:00')).toBe('2026-12-18')
+    expect(kstDate('2026-12-18T09:00:01+09:00')).toBe('2026-12-18')
   })
 })
 
